@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.12"
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package and development tools
+        run: python -m pip install -e ".[dev]"
+
+      - name: Check command installation
+        run: wireinfer --help
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Check formatting
+        run: ruff format --check .
+
+      - name: Type-check
+        run: mypy src
+
+      - name: Test with coverage
+        run: >-
+          python -m pytest
+          --cov=wireinfer
+          --cov-report=term-missing
+          --cov-fail-under=80
+
+      - name: Build wheel and source distribution
+        run: python -m build
+
+  acceptance:
+    name: End-to-end acceptance / Ubuntu / Python 3.12
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install package and development tools
+        run: python -m pip install -e ".[dev]"
+
+      - name: Build wheel and source distribution
+        run: python -m build
+
+      - name: Install the built wheel
+        run: >-
+          python -c "import pathlib, subprocess, sys;
+          wheels = list(pathlib.Path('dist').glob('*.whl'));
+          assert len(wheels) == 1, wheels;
+          subprocess.check_call([sys.executable, '-m', 'pip', 'install',
+          '--force-reinstall', str(wheels[0])])"
+
+      - name: Smoke-test installed command
+        run: wireinfer --version
+
+      - name: Run deterministic demo
+        run: wireinfer demo --output .artifacts/demo
+
+      - name: Validate demo specification
+        run: wireinfer validate .artifacts/demo/spec.json .artifacts/demo/samples.hex
+
+      - name: Run seeded truth benchmark
+        run: wireinfer benchmark --seed 20260820 --sample-count 48
